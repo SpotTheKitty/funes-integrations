@@ -1,0 +1,137 @@
+// pi's automation: index this agent's spool and, at a session boundary, publish it. The extension
+// converts each turn itself, then starts this worker detached on the JS runtime pi runs on.
+//
+//   funes-index.mjs [MEMORY]            a turn: index, then push to MEMORY once the last push is
+//                                       `PUSH_EVERY_MS` old
+//   funes-index.mjs --publish [MEMORY]  a boundary: index, waiting out a turn's run that holds the
+//                                       memory lock, then push to MEMORY
+//
+// No locking: `funes` serializes local-memory writes itself. A per-turn run that loses the lock
+// exits non-zero and is logged, and the next turn re-sweeps the same content (indexing is
+// idempotent).
+import { spawn } from "node:child_process";
+import { appendFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { findFunes } from "../funes-bin.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const LOG = join(HERE, "funes-sync.log");
+// When the last push after a successful index started.
+const PUSHED = join(HERE, "pushed");
+const HARNESS = "pi";
+// How old the last push gets before a turn pushes too. A push compacts the remote once enough rows
+// sit unindexed there, so many small pushes compact it more often than a few large ones.
+const PUSH_EVERY_MS = 60 * 60 * 1000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The local time and its UTC offset, as every bundle's log stamps its lines.
+function now() {
+  const date = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const offset = -date.getTimezoneOffset();
+  const zone = `${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}${pad(Math.abs(offset) % 60)}`;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${zone}`;
+}
+
+function log(message) {
+  try {
+    appendFileSync(LOG, `${now()} ${message}\n`);
+  } catch {}
+}
+
+const FUNES = findFunes();
+
+// Run funes with an empty standard input (given a terminal, funes asks and waits), its output
+// appended to the log. Settles on its exit code, or on why it did not start.
+function funes(...args) {
+  return new Promise((resolve) => {
+    try {
+      const child = spawn(FUNES, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const keep = (chunk) => {
+        try {
+          appendFileSync(LOG, chunk);
+        } catch {}
+      };
+      child.stdout?.on("data", keep);
+      child.stderr?.on("data", keep);
+      child.on("error", (error) => resolve(error.code ?? error.message));
+      child.on("close", (code, signal) => resolve(code ?? signal));
+    } catch (error) {
+      resolve(error.code ?? error.message);
+    }
+  });
+}
+
+async function index() {
+  log(`index[${HARNESS}]: start`);
+  const code = await funes("index", "--harness", HARNESS);
+  log(code === 0 ? `index[${HARNESS}]: ok` : `index[${HARNESS}]: FAILED (exit ${code})`);
+  return code === 0;
+}
+
+// Push what the local memory holds to `memory`. A first push to a memory this index shares no
+// chunks with is refused off a terminal. funes does it once, interactively, when it binds the
+// memory.
+async function push(memory) {
+  log(`push: start (${memory})`);
+  const code = await funes("push", memory);
+  if (code === 0) log("push: ok");
+  else if (code === 2) log("push: WARN — secrets held back; run `funes scrub`, then it publishes next run");
+  else log(`push: FAILED (exit ${code})`);
+}
+
+// Mark a push as started now.
+function stamp() {
+  const time = new Date();
+  writeFileSync(PUSHED, "");
+  utimesSync(PUSHED, time, time);
+}
+
+function pushedRecently() {
+  try {
+    return Date.now() - statSync(PUSHED).mtimeMs < PUSH_EVERY_MS;
+  } catch {
+    return false;
+  }
+}
+
+// A session boundary: index, retrying while a turn's run holds the memory lock, then push to
+// `memory`. A push after a failed index misses the last turns, so it leaves the `pushed` stamp
+// alone, and the next turn that indexes pushes them.
+async function boundary(memory) {
+  let indexed = false;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    if ((await funes("index", "--harness", HARNESS)) === 0) {
+      log(`index[${HARNESS}]: ok (before push)`);
+      indexed = true;
+      break;
+    }
+    log(`index[${HARNESS}]: busy or failed, retry ${attempt}`);
+    await sleep(2000);
+  }
+  if (!memory) {
+    log("push: skipped (no memory bound)");
+    return;
+  }
+  if (indexed) stamp();
+  await push(memory);
+}
+
+// A turn: index, then push to `memory` once the last push is `PUSH_EVERY_MS` old, as a session can
+// stop without its end firing (a process killed, a host disconnected).
+// - No push after a failed index: it would miss this turn.
+// - The `pushed` stamp is taken whatever the push's outcome, so a failed push waits too.
+// - Two runs may both push: funes lets one through.
+async function turn(memory) {
+  if (!(await index()) || !memory || pushedRecently()) return;
+  stamp();
+  await push(memory);
+}
+
+// Entry point: `--publish [MEMORY]` is a boundary, anything else a turn.
+if (!FUNES) log("index ABORT: funes not found; skipping.");
+else if (process.argv[2] === "--publish") await boundary(process.argv[3]);
+else await turn(process.argv[2]);

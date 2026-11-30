@@ -24,7 +24,7 @@ have_pi() {
     command -v pi >/dev/null 2>&1
 }
 
-# The directory funes drains for this agent. funes hands us its home and our id; the extension sees
+# The directory funes drains for this agent. funes hands us its home and our id. The extension sees
 # neither, so the resolved path is written beside it.
 spool_dir() {
     printf '%s/spool/%s\n' "${FUNES_HOME:-$HOME/.funes}" "${FUNES_AGENT_ID:-pi}"
@@ -48,7 +48,8 @@ seed() {
     [ -d "$sessions" ] || return 0
     for js in node bun deno; do
         if command -v "$js" >/dev/null 2>&1; then
-            "$js" "$HERE/convert.mjs" "$sessions" "$spool" >/dev/null
+            case $js in deno) set -- run --allow-all ;; *) set -- ;; esac
+            "$js" "$@" "$HERE/convert.mjs" "$sessions" "$spool" >/dev/null
             rm -f "$HERE/seed-pending"
             return 0
         fi

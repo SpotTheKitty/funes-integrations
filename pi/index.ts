@@ -14,7 +14,7 @@
 // Install:  funes add pi   — or, from a funes checkout, `pi install
 // ./integrations/pi`, or `pi -e ./integrations/pi` for a single run.
 //
-// `funes` is taken from PATH; set FUNES_BIN to override the binary. FUNES_BIN and
+// `funes` is found as funes-bin.mjs says, FUNES_BIN first. FUNES_BIN and
 // FUNES_MEMORY are generic environment overrides funes honors; a host that embeds
 // funes sets them from the outside. (agentcap's funes example is one such host —
 // that example depends on funes, not the reverse: it puts its own `funes` on PATH
@@ -29,13 +29,16 @@
 // bare `funes mcp` (the local memory).
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 import { convertLive, convertTree } from "./convert.mjs";
+import { findFunes } from "./funes-bin.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FUNES_BIN = process.env.FUNES_BIN || "funes";
+const FOUND = findFunes();
+const FUNES_BIN = FOUND ?? "funes";
 
 // A file `funes add pi` wrote beside this extension, or "" when there is none.
 function bound(name: string): string {
@@ -212,15 +215,35 @@ class FunesMcp {
 const funes = new FunesMcp();
 
 // The automation beside this extension: the index per turn, the publish at a boundary. It serves
-// the spool `funes add pi` recorded; a run from a checkout has none, and spawns nothing.
-const INDEX_SH = join(HERE, "scripts", "funes-index.sh");
+// the spool `funes add pi` recorded. A run from a checkout has none, and starts nothing.
+const WORKER = join(HERE, "scripts", "funes-index.mjs");
+
+// The worker's environment: funes's, naming the funes found here.
+function workerEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = funesEnv();
+  if (FOUND) env.FUNES_BIN = FOUND;
+  if (process.versions.bun) env.BUN_BE_BUN = "1";
+  return env;
+}
 
 // Run the automation detached and forget it: no failure of its is worth disturbing the session with.
-function runScript(script: string, ...args: string[]) {
-  if (!SPOOL || !existsSync(script)) return;
+// It runs on the JS runtime pi runs on, so it needs no shell on any platform, and in its own
+// directory, so that runtime reads no configuration of the project's. Windows deletes no directory a
+// process runs in, so there it runs in the user's temporary directory (elsewhere a shared one, where
+// Bun would read a planted bunfig.toml). A Bun-compiled pi is that runtime once BUN_BE_BUN turns it
+// back into Bun.
+// Deno runs a script only with `run` and the permissions to do its work.
+function runWorker(...args: string[]) {
+  if (!SPOOL || !existsSync(WORKER)) return;
+  const argv = process.versions.deno ? ["run", "--allow-all", WORKER, ...args] : [WORKER, ...args];
   try {
-    // Through `sh`, the one shell a box running pi is promised.
-    const child = spawn("sh", [script, ...args], { env: funesEnv(), detached: true, stdio: "ignore" });
+    const child = spawn(process.execPath, argv, {
+      cwd: process.platform === "win32" ? tmpdir() : dirname(WORKER),
+      env: workerEnv(),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
     child.on("error", () => {});
     child.unref();
   } catch {}
@@ -261,9 +284,11 @@ function convertStale(file: string) {
 // Where the sweep looks for the sessions the last one missed: the root `setup` found, when the
 // session in progress is under it; else the session's own directory — pi writes straight into a
 // `--session-dir`, with no directory per project, and a walk any higher would take in files that
-// are not sessions at all.
+// are not sessions at all. Both paths are resolved before they are compared, and on Windows, where
+// `c:\users\...` and `C:/Users/...` name one directory, compared regardless of case.
 function sweepRoot(file: string): string {
-  return SESSIONS && file.startsWith(SESSIONS + sep) ? SESSIONS : dirname(file);
+  const key = (path: string) => (process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path));
+  return SESSIONS && key(file).startsWith(key(SESSIONS) + sep) ? SESSIONS : dirname(file);
 }
 
 // Convert the history `setup` left behind, once, and say whether it did. Failure keeps the marker,
@@ -315,20 +340,20 @@ export default async function (pi: any) {
     // process that never shut down cleanly left unpublished — and whatever `setup` could not
     // convert, seeded first so the worker's index takes it in: the publish indexes before it pushes.
     const seeded = seedPending();
-    if (memory) runScript(INDEX_SH, "--publish", memory);
-    else if (seeded) runScript(INDEX_SH);
+    if (memory) runWorker("--publish", memory);
+    else if (seeded) runWorker();
   });
 
   // Per turn, so a session killed mid-flight is indexed up to its last completed turn and, with a
-  // memory bound, pushed once the script's last push is `PUSH_EVERY` minutes old.
+  // memory bound, pushed once the worker's last push is an hour old.
   pi.on("turn_end", async (_event: any, ctx: any) => {
     convertStale(convertSession(ctx));
-    if (memory) runScript(INDEX_SH, memory);
-    else runScript(INDEX_SH);
+    if (memory) runWorker(memory);
+    else runWorker();
   });
 
   // A reload replaces the extension instance without ending the session: nothing to publish.
   pi.on("session_shutdown", async (event: any) => {
-    if (memory && event?.reason !== "reload") runScript(INDEX_SH, "--publish", memory);
+    if (memory && event?.reason !== "reload") runWorker("--publish", memory);
   });
 }
