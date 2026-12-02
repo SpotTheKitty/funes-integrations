@@ -1,0 +1,7 @@
+{
+  "name": "funes",
+  "version": "0.1.0",
+  "description": "funes memory: the skill that names funes as memory, and the hooks that index each turn and publish when a session starts",
+  "author": { "name": "funes" },
+  "repository": "https://github.com/huggingface/funes-integrations"
+}

@@ -1,0 +1,233 @@
+#!/bin/sh
+# funes's Antigravity integration: register `funes mcp` as an MCP server, and install a plugin
+# carrying the skill and the hooks that index each turn and, with a memory bound, publish when a
+# session starts. `agy` writes `~/.gemini/config`, which the CLI, desktop app and IDE share. funes
+# never does.
+set -eu
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PLUGIN_ROOT="$HERE/agy-plugin"
+# The name agy installs the plugin under: the one its plugin.json gives.
+PLUGIN_NAME=funes
+
+FUNES="${FUNES_BIN:-funes}"
+# funes's MCP server names funes and this agent in its Hub requests: hf-hub appends
+# HF_HUB_USER_AGENT_ORIGIN to its User-Agent. The registration is static, so the agent's version,
+# which the hooks add, is left out.
+MCP_ENV="HF_HUB_USER_AGENT_ORIGIN=funes; agent/agy"
+
+. "$PLUGIN_ROOT/scripts/common.sh"
+
+usage() {
+    echo "usage: setup add [MEMORY] | setup remove" >&2
+    exit 2
+}
+
+have_agy() {
+    command -v agy >/dev/null 2>&1
+}
+
+# The directory funes drains for this agent. funes hands us its home and our id. The hook sees
+# neither, so the resolved path is written beside it.
+spool_dir() {
+    printf '%s/spool/%s\n' "${FUNES_HOME:-$HOME/.funes}" "${FUNES_AGENT_ID:-agy}"
+}
+
+# agy's transcripts are JSONL that has to become funes's own, which needs a JSON parser. POSIX sh has
+# none and agy ships a single binary, so the converter needs jq and there is nothing to capture
+# without it. Refuse before touching anything rather than install an integration that can never
+# index.
+#
+# The check is a conversion, not a version string: macOS 15 ships an `/usr/bin/jq` that reports 1.6
+# while being a pre-1.7 snapshot, and a jq built without its regex engine would pass a version gate
+# and then mis-split every block.
+require_jq() {
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "funes's Antigravity integration needs jq to convert Antigravity's transcripts, and it is not on PATH." >&2
+        echo "  macOS    already at /usr/bin/jq on 15 and newer" >&2
+        echo "  Debian   sudo apt install jq" >&2
+        echo "  Fedora   sudo dnf install jq" >&2
+        echo "  Alpine   apk add jq" >&2
+        echo "Install it, then run \`funes add agy\` again." >&2
+        exit 1
+    fi
+    if ! "$PLUGIN_ROOT/test/run.sh" >/dev/null 2>&1; then
+        echo "the jq on PATH does not convert agy's transcripts the way funes reads them — run" >&2
+        echo "\`$PLUGIN_ROOT/test/run.sh\` to see how it differs. funes needs a stock jq 1.6 or newer." >&2
+        exit 1
+    fi
+}
+
+# What the local memory holds, as `<session id> <stamp of its last indexed turn>` lines, from the
+# `funes sessions` listing, a page at a time. A funes that lists no span (before 1.9.0), or none to
+# ask, gives none.
+indexed() {
+    offset=0
+    while [ -n "$offset" ]; do
+        page=$("$FUNES" sessions --memory local --limit 200 --offset "$offset" 2>/dev/null) || return 0
+        printf '%s\n' "$page" | sed -n 's/^\[[^ ]* → \([^]]*\)] .* turns \(.*\)$/\2 \1/p'
+        offset=$(printf '%s\n' "$page" | sed -n 's/.* continue with --offset \([0-9]*\),.*/\1/p')
+    done
+}
+
+# A transcript's last turn as `<session id> <stamp>`, converted from a copy of its last lines in the
+# directory `$2`. A turn is made from its own line, and agy writes a line per step.
+last_turn() {
+    tail -n 32 "$1" >"$2/sample.jsonl"
+    "$PLUGIN_ROOT/convert" --session-id "$(session_of "$1")" "$2/sample.jsonl" | tail -n 1 | jq -r '"\(.session_id) \(.ts)"'
+}
+
+# Whether a session the rows `$1` list is missing from the rows `$2`: one the memory held at the
+# last walk and holds no more.
+lost() {
+    awk 'FILENAME == ARGV[1] { held[$1]; next } !($1 in held) { lost = 1 } END { exit !lost }' "$2" "$1"
+}
+
+# Convert the transcripts agy has already written, so recall reaches them before the next turn, and
+# keep the memory's rows in the plugin's data directory, for the next run to tell what the memory
+# lost. A re-run reads only the transcripts newer than the `converted` mark, and skips one whose last
+# turn the memory holds. It reads them all when there is no mark yet, or when the memory lost a
+# session the last rows listed (a memory rebuilt since). A session takes the working directory its
+# hooks were handed, when they ran for it.
+seed() {
+    spool=$1
+    have_brain || return 0
+    rows="$DATA/indexed"
+    stamp="$MARK.$$"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work" "$stamp" "$rows.new"' EXIT INT TERM
+    mkdir -p "$DATA"
+    indexed >"$rows.new"
+    : >"$stamp"
+    if [ -e "$MARK" ] && [ -f "$rows" ] && ! lost "$rows" "$rows.new"; then
+        transcripts "$MARK"
+    else
+        transcripts
+    fi >"$work/transcripts" || true
+    mv -f "$rows.new" "$rows"
+    while IFS= read -r src; do
+        if [ -s "$rows" ] && grep -qxF -- "$(last_turn "$src" "$work")" "$rows"; then
+            continue
+        fi
+        sid=$(session_of "$src")
+        cwd=$(head -n 1 "$DATA/cwds/$sid" 2>/dev/null || true)
+        "$PLUGIN_ROOT/convert" --session-id "$sid" --cwd "$cwd" "$src" "$spool/$sid.funes.jsonl" || rm -f "$stamp"
+    done <"$work/transcripts"
+    [ ! -e "$stamp" ] || mv -f "$stamp" "$MARK"
+    rm -rf "$work"
+    trap - EXIT INT TERM
+}
+
+# The plugin's hooks: a static file per binding, plus the memory in a file the push hook reads. The
+# hook commands never carry the memory, so nothing has to generate JSON and this script needs no
+# interpreter beyond the shell.
+write_hooks() {
+    memory=${1:-}
+    if [ -n "$memory" ]; then
+        cp "$HERE/hooks-remote.json" "$PLUGIN_ROOT/hooks.json"
+        printf '%s\n' "$memory" >"$PLUGIN_ROOT/scripts/memory"
+    else
+        cp "$HERE/hooks-local.json" "$PLUGIN_ROOT/hooks.json"
+        rm -f "$PLUGIN_ROOT/scripts/memory"
+    fi
+}
+
+manual_add() {
+    memory=${1:-}
+    echo "  agy plugin install $PLUGIN_ROOT"
+    if [ -n "$memory" ]; then
+        echo "  agy mcp add --env '$MCP_ENV' funes -- $FUNES mcp $memory"
+    else
+        echo "  agy mcp add --env '$MCP_ENV' funes -- $FUNES mcp"
+    fi
+}
+
+add() {
+    memory=${1:-}
+    require_jq
+    write_hooks "$memory"
+
+    spool=$(spool_dir)
+    mkdir -p "$spool"
+    printf '%s\n' "$spool" >"$PLUGIN_ROOT/scripts/spool"
+    seed "$spool"
+
+    if ! have_agy; then
+        echo "the funes plugin is ready at $PLUGIN_ROOT"
+        echo "\`agy\` isn't on PATH — once it is, run:"
+        manual_add "$memory"
+        return 0
+    fi
+
+    # agy runs the plugin from a copy, which an install of an installed plugin replaces whole, so a
+    # re-run takes refreshed hooks. `mcp add` overwrites an existing registration, so a re-run may
+    # change the memory.
+    if ! agy plugin install "$PLUGIN_ROOT"; then
+        if ! agy plugin --help >/dev/null 2>&1; then
+            echo "\`agy plugin\` is not available — upgrade the Antigravity CLI (funes's hooks ride in a plugin), then run \`funes add agy\` again." >&2
+        fi
+        exit 1
+    fi
+    if [ -n "$memory" ]; then
+        agy mcp add --env "$MCP_ENV" funes -- "$FUNES" mcp "$memory"
+        echo "installed funes into Antigravity — recall, per-turn indexing, and publishing to $memory."
+    else
+        agy mcp add --env "$MCP_ENV" funes -- "$FUNES" mcp
+        echo "installed funes into Antigravity — recall and per-turn indexing, local only."
+    fi
+}
+
+# Run one `agy` removal. A registration agy has already forgotten is a success. Any other failure
+# keeps its diagnostics rather than claiming a partial uninstall worked.
+forget() {
+    absent=$1
+    shift
+    if ! out=$(agy "$@" 2>&1); then
+        case "$out" in
+        *"$absent"*) : ;;
+        *)
+            printf '%s\n' "$out" >&2
+            exit 1
+            ;;
+        esac
+    fi
+}
+
+remove() {
+    # The spool holds converted copies of Antigravity's own transcripts, so dropping it loses
+    # nothing a re-add cannot rebuild, and leaving it would have funes keep indexing an agent it no
+    # longer serves. The data directory holds the hooks' log, the mark of their sweeps and the
+    # working directories they were handed; uninstalling the plugin leaves it behind, along with any
+    # `plugin_data/funes` directory another Antigravity surface created before running a hook.
+    rm -rf "$(spool_dir)"
+    for surface in $AGY_SURFACES; do
+        rm -rf "$GEMINI_DIR/$surface/plugin_data/funes"
+    done
+    rm -f "$PLUGIN_ROOT/scripts/spool"
+
+    if ! have_agy; then
+        echo "\`agy\` isn't on PATH — the plugin files were removed. Once it is, remove the registrations manually:"
+        echo "  agy mcp remove funes"
+        echo "  agy plugin uninstall $PLUGIN_NAME"
+        return 0
+    fi
+
+    forget 'MCP server "funes" not found' mcp remove funes
+    # An uninstall of a plugin agy does not hold is a success too.
+    agy plugin uninstall "$PLUGIN_NAME"
+    echo "removed funes from Antigravity — recall registration, plugin, hooks, and skill."
+}
+
+case "${1:-}" in
+add)
+    shift
+    [ $# -le 1 ] || usage
+    add "${1:-}"
+    ;;
+remove)
+    shift
+    [ $# -eq 0 ] || usage
+    remove
+    ;;
+*) usage ;;
+esac

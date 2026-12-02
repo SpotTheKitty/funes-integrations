@@ -18,6 +18,7 @@ Released from this repository and installed by name, `funes add <id>`.
 
 | Integration | Harness | What it does |
 | --- | --- | --- |
+| [`agy`](agy/) | Antigravity | read tools, per-turn indexing, session-start publish |
 | [`claude`](claude/) | Claude Code | read tools, per-turn indexing, session-boundary publish |
 | [`codex`](codex/) | Codex | read tools, per-turn indexing, session-boundary publish |
 | [`hermes`](hermes/) | Hermes | read tools, per-turn indexing (beta), session-boundary publish |

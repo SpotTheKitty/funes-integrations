@@ -1,0 +1,155 @@
+#!/bin/sh
+# Convert an Antigravity CLI transcript into a funes turns file (docs/funes-jsonl.md).
+#
+#   convert [--session-id <id>] [--cwd <dir>] <transcript_full.jsonl> [out.funes.jsonl]
+#
+# The transcript is ~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/
+# transcript_full.jsonl. Without an output path the turns go to stdout. With one they are written
+# through a temporary file and renamed, so a reader never sees a partial file.
+#
+# The session id is the conversation id: `<id>`, else the directory agy keeps the transcript in, else
+# the file's stem. agy writes no working directory into a transcript, so `<dir>` is the one it names
+# to its hooks.
+#
+# agy appends a line per step and never rewrites one, so each step is a turn, whatever its status: a
+# command left running in the background says so, and its outcome comes as a later step. When a
+# restarted server or retried turn reuses a `step_index`, later turns at that index take `-2`, `-3`,
+# and so on, keeping earlier turn ids intact. A turn's role says who wrote it: `user` the human,
+# `assistant` the model, `tool` the output of a call, and `system` agy itself.
+set -eu
+
+usage() {
+    echo "usage: convert [--session-id <id>] [--cwd <dir>] <transcript_full.jsonl> [out.funes.jsonl]" >&2
+    exit 2
+}
+
+sid=
+cwd=
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --session-id | --cwd)
+        [ $# -ge 2 ] || usage
+        if [ "$1" = --cwd ]; then cwd=$2; else sid=$2; fi
+        shift 2
+        ;;
+    -*) usage ;;
+    *) break ;;
+    esac
+done
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+src=$1
+out=${2:-}
+[ -r "$src" ] || { echo "convert: cannot read $src" >&2; exit 1; }
+
+command -v jq >/dev/null 2>&1 || { echo "convert: jq is required (see the bundle setup)" >&2; exit 1; }
+
+if [ -z "$sid" ]; then
+    case "$src" in
+    */.system_generated/logs/transcript_full.jsonl)
+        sid=${src%/.system_generated/logs/transcript_full.jsonl}
+        sid=${sid##*/}
+        ;;
+    *)
+        sid=${src##*/}
+        sid=${sid%.*}
+        ;;
+    esac
+fi
+
+# The whole file arrives as one string through --rawfile: jq --raw-input reads in 4095-byte chunks
+# and replaces every byte of a multi-byte character that straddles a chunk boundary with U+FFFD.
+run() {
+    jq -n -c --arg sid "$sid" --arg cwd "$cwd" --arg harness "${FUNES_AGENT_ID:-agy}" --rawfile doc "$src" '
+# --- helpers ---------------------------------------------------------------
+# A string with at least one character outside Unicode White_Space.
+def nonblank:
+    test("[^ \t\u000b\f\r\n\u0085   -     　]");
+def str_or_null: if type == "string" then . else null end;
+# Drop the absent optional fields: funes omits None rather than writing null.
+def clean: with_entries(select(.value != null));
+
+def block(t): {block_type: t, text: .};
+
+# The text of a step neither the human nor the model wrote: what it holds, else the error it ended
+# on.
+def step_text:
+    [.content, .error | str_or_null | select(. != null) | select(nonblank)] | .[0];
+
+# What the human typed. agy hands it to the model wrapped in <USER_REQUEST>, followed by context of
+# its own (the local time, a setting the human changed).
+def request:
+    (capture("<USER_REQUEST>\\r?\\n?(?<r>[\\s\\S]*?)\\r?\\n?</USER_REQUEST>") | .r) // .;
+
+# --- steps -> blocks -------------------------------------------------------
+def user_blocks:
+    [.content | str_or_null | select(. != null) | request | select(nonblank) | block("text")];
+
+# What the model wrote, in the order it wrote it: its thinking, its answer, then its calls, each named
+# after its tool, with its arguments as JSON.
+def model_blocks:
+    [.thinking | str_or_null | select(. != null) | select(nonblank) | block("thinking")]
+    + [.content | str_or_null | select(. != null) | select(nonblank) | block("text")]
+    + [.tool_calls | arrays | .[] | objects
+       | (.args | tojson | block("tool_use")) + {tool_name: (.name | str_or_null)}];
+
+# --- the file --------------------------------------------------------------
+# A line that does not parse is dropped: a transcript may carry a partial trailing write.
+[ $doc | split("\n")[] | rtrimstr("\r") | (try fromjson catch empty)
+  | select(type == "object") | select(.step_index | type == "number") ] as $steps
+# Each call of a PLANNER_RESPONSE at step P runs as the GENERIC step at P + 1 + i. Keying `pending`
+# by that step index rather than a single queue keeps calls matched to their outputs when an old and
+# a restarted server interleave steps. Any step at index k consumes pending[k].
+| reduce $steps[] as $s ({turns: [], pending: {}};
+    ($s.step_index | tostring) as $k
+    | .pending[$k] as $name
+    | .pending |= del(.[$k])
+    | ($s.type | str_or_null) as $type
+    | if $type == "USER_INPUT" then
+          .turns += [{step: $s, role: (if $s.source == "USER_EXPLICIT" then "user" else "system" end),
+                      blocks: ($s | user_blocks)}]
+      elif $type == "PLANNER_RESPONSE" then
+          .pending += ([$s.tool_calls | arrays | .[] | objects | .name | str_or_null]
+                       | to_entries
+                       | map({key: (($s.step_index + 1 + .key) | tostring), value: .value})
+                       | from_entries)
+          | .turns += [{step: $s, role: "assistant", blocks: ($s | model_blocks)}]
+      elif $type == "GENERIC" then
+          .turns += [{step: $s, role: "tool",
+                      blocks: [$s | step_text | select(. != null)
+                               | block("tool_result") + {tool_name: $name}]}]
+      else
+          .turns += [{step: $s, role: "system",
+                      blocks: [$s | step_text | select(. != null) | block("text")]}]
+      end)
+| reduce ( .turns[] | select(.blocks | length > 0) ) as $t ({out: [], seen: {}};
+    ($t.step.step_index | tostring) as $k
+    | ((.seen[$k] // 0) + 1) as $n
+    | .seen[$k] = $n
+    | (.out | length) as $seq
+    | .out += [{
+        format: 1,
+        session_id: $sid,
+        cwd: (if $cwd == "" then null else $cwd end),
+        turn_uuid: ($sid + "-" + $k + (if $n > 1 then "-" + ($n | tostring) else "" end)),
+        seq: $seq,
+        ts: ($t.step.created_at | str_or_null),
+        role: $t.role,
+        blocks: ($t.blocks | map(clean)),
+        harness: $harness
+      } | clean])
+| .out[]
+'
+}
+
+if [ -z "$out" ]; then
+    run
+else
+    # The suffix must not be `.jsonl`: one stray `.jsonl` file rejects a whole turns directory.
+    tmp=$out.$$.tmp
+    trap 'rm -f "$tmp"' EXIT HUP INT TERM
+    run >"$tmp"
+    # Stamped with the transcript's own time, so funes drains the spool newest session first rather
+    # than in the order the seed happened to convert them.
+    touch -r "$src" "$tmp"
+    mv -f "$tmp" "$out"
+fi
