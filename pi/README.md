@@ -8,7 +8,9 @@ stdio, keeps it warm for the session, and forwards each call as an MCP
 `tools/call`. Same `funes mcp` surface every other agent integration consumes —
 just fronted by a thin pi tool. Which tools those are isn't listed here: it
 registers whatever `tools/list` returns, so a pi session sees exactly the surface
-of the funes binary on PATH.
+of the funes binary on PATH. funes's server instructions, which say when to consult
+the memory, go in pi's system prompt as a `<funes>` section, where other MCP clients
+put them too. pi has these sections from 0.86.0 on: an older pi gets the tools alone.
 
 pi exposes its lifecycle to extensions, so the automation rides in the same
 extension: `turn_end` converts the turn just completed and indexes it, and — with
