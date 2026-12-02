@@ -1,0 +1,18 @@
+{
+  "funes": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh ./scripts/funes-index.sh --publish",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "sh ./scripts/funes-index.sh",
+        "timeout": 15
+      }
+    ]
+  }
+}

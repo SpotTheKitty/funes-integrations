@@ -1,0 +1,11 @@
+{
+  "funes": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\\funes-index.ps1",
+        "timeout": 15
+      }
+    ]
+  }
+}

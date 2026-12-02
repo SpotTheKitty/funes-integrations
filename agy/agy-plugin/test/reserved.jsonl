@@ -1,0 +1,6 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-27T10:00:00Z","content":"<USER_REQUEST>\nLook the thing up.\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-27T10:00:01Z","tool_calls":[{"name":"lookup","args":{"query":"thing","__type":"Thing","nested":{"value":1,"__type":"Inner"},"list":[{"__type":"x"}],"label":"__type"}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-27T10:00:02Z","content":"{\"__type\":\"Thing\",\"found\":true}"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-27T10:00:03Z","__type":"Envelope","content":"It is found."}
+{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-27T10:00:04Z","tool_calls":[{"name":"lookup","args":{"__type":"Thing","q":1}}]}
+{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-27T10:00:05Z","__type":"Envelope","content":"again"}
