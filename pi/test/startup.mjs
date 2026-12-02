@@ -1,8 +1,8 @@
-// The extension loads in a compiled host, registers its tools, and lets an idle pi exit.
-// Startup converts pending history before indexing or publishing. A failed MCP server disables
-// recall without stopping indexing. Per turn, the extension converts the current session and
-// sweeps the sessions root. The fake worker records its arguments, the spool it found and the
-// directory it ran in.
+// The extension loads in a compiled host, registers its tools, puts funes's server instructions in
+// pi's system prompt, and lets an idle pi exit. Startup converts pending history before indexing or
+// publishing. A failed MCP server disables recall without stopping indexing. Per turn, the extension
+// converts the current session and sweeps the sessions root. The fake worker records its arguments,
+// the spool it found and the directory it ran in.
 //
 //   node integrations/pi/test/startup.mjs    (run.sh and run.ps1 run it)
 import assert from "node:assert/strict";
@@ -154,8 +154,10 @@ async function workerLog(log, what) {
   return readFileSync(log, "utf8");
 }
 
-// One tool, with a reply to a call. With `agent`, the origin it was started with goes into the file
-// `agent` beside it. A different body can fail during the handshake.
+const INSTRUCTIONS = "Memory of the user's past sessions. Recall the user's guidelines first.";
+
+// Server instructions and one tool, with a reply to a call. With `agent`, the origin it was started
+// with goes into the file `agent` beside it. A different body can fail during the handshake.
 function mcpServer({ agent = false } = {}) {
   return `
 import { writeFileSync } from "node:fs";
@@ -166,16 +168,21 @@ for await (const line of createInterface({ input: process.stdin })) {
   let message;
   try { message = JSON.parse(line); } catch { continue; }
   if (typeof message.id !== "number") continue;
-  const result = message.method === "tools/list" ? { tools: [{ name: "recall", inputSchema: { type: "object" } }] }
+  const result = message.method === "initialize" ? { instructions: ${JSON.stringify(INSTRUCTIONS)} }
+    : message.method === "tools/list" ? { tools: [{ name: "recall", inputSchema: { type: "object" } }] }
     : message.method === "tools/call" ? { content: [{ type: "text", text: "past answer" }] } : {};
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
 }
 `;
 }
-// Echoes the handshake back and exits: the next request meets a closed pipe.
+// Answers the handshake, with instructions, and exits: the next request meets a closed pipe.
 const DYING = `
 import { createInterface } from "node:readline";
-for await (const line of createInterface({ input: process.stdin })) { process.stdout.write(line + "\\n"); break; }
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id } = JSON.parse(line);
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { instructions: ${JSON.stringify(INSTRUCTIONS)} } }) + "\\n");
+  break;
+}
 process.exit(0);
 `;
 
@@ -191,7 +198,7 @@ async function startup(memory, { body = mcpServer(), missing = "" } = {}) {
   await handlers.session_start({ reason: "startup" }, { ui: { notify: (text) => notices.push(text) } });
 
   if (existsSync(join(ext, "seed-pending"))) throw new Error("the pending history was not converted");
-  return { root, ext, log: await workerLog(log, memory || "the local memory"), notices, tools: handlers.tools };
+  return { root, ext, log: await workerLog(log, memory || "the local memory"), notices, tools: handlers.tools, prompt: handlers.before_agent_start };
 }
 
 // A turn of the session at `file`, with `stale` written since the last sweep and `foreign` a
@@ -233,6 +240,15 @@ const cwd = realpathSync.native(readFileSync(join(local.root, "worker.log.cwd"),
 const want = realpathSync.native(WINDOWS ? tmpdir() : join(local.ext, "scripts"));
 if (WINDOWS ? cwd.toLowerCase() !== want.toLowerCase() : cwd !== want) throw new Error(`the worker ran in ${cwd}, not ${want}`);
 if (local.notices.length) throw new Error(`local memory: unexpected notices: ${local.notices}`);
+// funes's server instructions go in pi's system prompt as a section of their own. A pi before
+// 0.86.0 has no sections, and starts its run all the same.
+{
+  const sections = { tools: "pi's own" };
+  await local.prompt({ systemPromptOptions: { sections } });
+  if (sections.funes !== INSTRUCTIONS) throw new Error(`instructions: expected a funes section, got ${JSON.stringify(sections)}`);
+  if (sections.tools !== "pi's own") throw new Error(`instructions: pi's own section changed: ${JSON.stringify(sections)}`);
+  await local.prompt({ systemPromptOptions: {} });
+}
 const bound = await startup("acme/kb");
 if (bound.log !== "funes-index.mjs --publish acme/kb\nsession.funes.jsonl\n") {
   throw new Error(`memory bound: expected the publish worker to find the seeded session, got:\n${bound.log}`);
@@ -272,6 +288,8 @@ if (dying.log !== "funes-index.mjs\nsession.funes.jsonl\n") {
 if (!dying.notices.some((text) => text.startsWith("funes recall is unavailable"))) {
   throw new Error(`dying funes: expected the start to say recall is unavailable, got: ${dying.notices}`);
 }
+// Its instructions would name tools the model does not have.
+if (dying.prompt) throw new Error("dying funes: its instructions went in the system prompt without its tools");
 for (const [missing, error] of [["missing-funes", "ENOENT"], ["no-pipes", "EMFILE"]]) {
   const failed = await startup("", { missing });
   if (failed.tools.length || !failed.notices.some((text) => text.includes(error))) {

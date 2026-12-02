@@ -81,6 +81,8 @@ class FunesMcp {
   private nextId = 1;
   private pending = new Map<number, Pending>();
   private buf = "";
+  // The server instructions from funes's reply to `initialize`, or "" when it sent none.
+  instructions = "";
 
   private ensureStarted(): Promise<void> {
     if (this.child && this.ready) return this.ready;
@@ -118,7 +120,7 @@ class FunesMcp {
         child.stdout.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => this.onData(chunk));
         child.stderr.resume();
-        await this.request(
+        const init = await this.request(
           "initialize",
           {
             protocolVersion: PROTOCOL_VERSION,
@@ -128,6 +130,7 @@ class FunesMcp {
           undefined,
           HANDSHAKE_TIMEOUT_MS,
         );
+        this.instructions = typeof init?.instructions === "string" ? init.instructions : "";
         this.send({ jsonrpc: "2.0", method: "notifications/initialized", params: {} });
       } catch (err: any) {
         // Initialize failed while the child may still be alive (e.g. it timed out): tear it
@@ -330,6 +333,17 @@ export default async function (pi: any) {
           return { content: [{ type: "text", text: `${tool.name} error: ${e?.message || String(e)}` }], details: {} };
         }
       },
+    });
+  }
+
+  // funes's server instructions say when to consult the memory, which no tool description does. MCP
+  // clients put them in the system prompt, so they go there as a <funes> section. pi has sections
+  // from 0.86.0 on. An older one runs without them.
+  const instructions = tools.length ? funes.instructions : "";
+  if (instructions) {
+    pi.on("before_agent_start", async (event: any) => {
+      const sections = event?.systemPromptOptions?.sections;
+      if (sections) sections.funes = instructions;
     });
   }
 
