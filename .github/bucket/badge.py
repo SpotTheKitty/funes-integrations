@@ -1,5 +1,5 @@
 """Draws the integrations badge, in a light and a dark version: one row per integration in the
-catalog, with its label, its id and its newest release.
+catalog, with its label and its id.
 
     python3 .github/bucket/badge.py catalog.json . out
 
@@ -20,16 +20,11 @@ SIZE = 11
 CHAR = 0.6 * SIZE
 ROW = 20
 PAD = 8
-# GitHub's colours for each theme: ground, border and title, then label, id and version.
+# GitHub's colours for each theme: ground, border and title, then label and id.
 THEMES = {
-    "light": ("#f6f8fa", "#d0d7de", "#59636e", "#1f2328", "#0969da", "#1a7f37"),
-    "dark": ("#161b22", "#30363d", "#8b949e", "#e6edf3", "#79c0ff", "#7ee787"),
+    "light": ("#f6f8fa", "#d0d7de", "#59636e", "#1f2328", "#0969da"),
+    "dark": ("#161b22", "#30363d", "#8b949e", "#e6edf3", "#79c0ff"),
 }
-
-
-def newest(releases):
-    """The highest version, compared as numbers: 1.10.0 is newer than 1.9.0."""
-    return max((r["version"] for r in releases), key=lambda v: tuple(map(int, v.split("."))))
 
 
 def num(x):
@@ -55,7 +50,7 @@ def draw(rows, theme):
         for s, w, fill in zip(row, widths, columns):
             lines.append(text(x + PAD, PAD / 2 + i * ROW + 14, s, fill))
             x += w
-    listed = ", ".join(f"{label} ({id}) {version}" for label, id, version in rows)
+    listed = ", ".join(f"{label} ({id})" for label, id in rows)
     summary = escape(f"{TITLE}: {listed}")
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{num(width)}" height="{height}" '
@@ -74,7 +69,7 @@ def main(catalog_path, root, out):
     rows = []
     for id in sorted(integrations):
         manifest = json.loads(Path(root, id, "manifest.json").read_text())
-        rows.append((manifest["label"], id, newest(integrations[id]["releases"])))
+        rows.append((manifest["label"], id))
     for name, theme in THEMES.items():
         Path(out, f"badge-{name}.svg").write_text(draw(rows, theme))
 

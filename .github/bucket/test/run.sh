@@ -1,7 +1,7 @@
 #!/bin/sh
-# The badge's acceptance test: a catalog listing the maintained integrations out of id order, with
-# pi's releases out of version order, and the light and dark badges it must draw. The catalog holds
-# only what the badge reads, and the labels are the manifests' own.
+# The badge's acceptance test: a catalog listing the maintained integrations out of id order, and
+# the light and dark badges it must draw. The catalog holds only what the badge reads from it (the
+# ids), and the labels are the manifests' own.
 #
 #   sh .github/bucket/test/run.sh
 #

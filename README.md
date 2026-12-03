@@ -153,8 +153,8 @@ digest is `sha256` and its manifest declares `version`. Fields funes does not kn
 
 ### The badge
 
-The badge shows each integration the catalog lists: its label, its id and its newest release. It
-sits at the bucket's root in a light and a dark version, `badge-light.svg` and `badge-dark.svg`.
+The badge shows each integration the catalog lists: its label and its id. It sits at the bucket's
+root in a light and a dark version, `badge-light.svg` and `badge-dark.svg`.
 The bucket's README shows the one that matches the Hub's theme. On GitHub, a `<picture>` shows the
 one that matches the reader's theme:
 
@@ -169,3 +169,7 @@ one that matches the reader's theme:
 `.github/bucket/README.md` is the bucket's README. The Badge workflow publishes all three after each
 release. Run it by hand to publish a change to them without a release.
 `sh .github/bucket/test/run.sh` checks the drawing against a fixture.
+
+The bucket sends no `Cache-Control`, so GitHub's image proxy would keep serving its copy of a badge
+for a year. The workflow purges that copy once it publishes, then fails if the proxy still serves
+the old badge. A browser can keep its own copy for as long, until a hard refresh.
