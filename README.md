@@ -166,5 +166,6 @@ reader's theme:
 ```
 
 `.github/bucket/badge.py` draws both from the catalog, with the labels from the manifests, and
-`.github/bucket/README.md` is the bucket's README. `sh .github/bucket/test/run.sh` checks the
-drawing against a fixture.
+`.github/bucket/README.md` is the bucket's README. The Badge workflow publishes all three after each
+release. Run it by hand to publish a change to them without a release.
+`sh .github/bucket/test/run.sh` checks the drawing against a fixture.

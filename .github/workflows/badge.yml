@@ -1,0 +1,37 @@
+name: Badge
+
+# Draws the integrations badge from the bucket's catalog, and publishes it at the bucket's root with
+# the bucket's README. Called by each release after its catalog entry, and run by hand to publish a
+# change to the badge or the README without a release.
+on:
+  workflow_call:
+    secrets:
+      HF_FUNES_INTEGRATIONS_RELEASE_TOKEN:
+        required: true
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Draw the badge and publish it with the bucket's README
+        env:
+          HF_TOKEN: ${{ secrets.HF_FUNES_INTEGRATIONS_RELEASE_TOKEN }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hfvenv"
+          "$RUNNER_TEMP/hfvenv/bin/pip" install -q -U "huggingface_hub>=1.21"
+          HF="$RUNNER_TEMP/hfvenv/bin/hf"
+          ROOT="hf://buckets/huggingface/funes-integrations"
+          "$HF" buckets cp "$ROOT/catalog.json" catalog.json
+          python3 .github/bucket/badge.py catalog.json . .
+          "$HF" buckets cp badge-light.svg "$ROOT/badge-light.svg"
+          "$HF" buckets cp badge-dark.svg "$ROOT/badge-dark.svg"
+          "$HF" buckets cp .github/bucket/README.md "$ROOT/README.md"

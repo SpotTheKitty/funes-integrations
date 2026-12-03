@@ -2,8 +2,8 @@ name: Release
 
 # One integration at a time, named by the tag `<id>-v<version>` or by hand. Publishes the bundle
 # as `<id>/<version>/<id>.tar.gz` in the integrations bucket, with its checksum beside it, and
-# lists the release in the bucket's catalog. Then it redraws the bucket's badge from the catalog,
-# and publishes it with the bucket's README.
+# lists the release in the bucket's catalog. Then the Badge workflow redraws the bucket's badge from
+# the catalog, and publishes it with the bucket's README.
 on:
   push:
     tags: ["*-v*"]
@@ -110,14 +110,12 @@ jobs:
           PY
           "$HF" buckets cp catalog.json "$ROOT/catalog.json"
 
-      # After the catalog, so the release is listed whatever becomes of the badge.
-      - name: Redraw the badge and publish it with the bucket's README
-        env:
-          HF_TOKEN: ${{ secrets.HF_FUNES_INTEGRATIONS_RELEASE_TOKEN }}
-        run: |
-          HF="$RUNNER_TEMP/hfvenv/bin/hf"
-          ROOT="hf://buckets/huggingface/funes-integrations"
-          python3 .github/bucket/badge.py catalog.json . .
-          "$HF" buckets cp badge-light.svg "$ROOT/badge-light.svg"
-          "$HF" buckets cp badge-dark.svg "$ROOT/badge-dark.svg"
-          "$HF" buckets cp .github/bucket/README.md "$ROOT/README.md"
+  # After the catalog, so the release is listed whatever becomes of the badge.
+  badge:
+    name: Badge
+    needs: publish
+    permissions:
+      contents: read
+    uses: ./.github/workflows/badge.yml
+    secrets:
+      HF_FUNES_INTEGRATIONS_RELEASE_TOKEN: ${{ secrets.HF_FUNES_INTEGRATIONS_RELEASE_TOKEN }}
