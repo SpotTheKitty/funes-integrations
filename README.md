@@ -76,9 +76,10 @@ uv run hf-traces/convert.py traces ~/imports
 funes index ~/imports
 ```
 
-It maps a session as funes's own reader did when `funes index <org>/<repo>` read these datasets, so
-a dataset a memory already holds keeps its turn ids and a re-import adds nothing. A session id that
-is not a plain file name is reported and skipped.
+It gives a session the turns funes's own reader made when `funes index <org>/<repo>` read these
+datasets, with the same ids. A tool's output is a `tool_result` block, where that reader wrote text.
+A re-import adds nothing to a memory that already holds the dataset, so its tool output stays text
+there. A session id that is not a plain file name is reported and skipped.
 
 ## Developing
 

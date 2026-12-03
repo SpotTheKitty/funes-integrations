@@ -24,7 +24,7 @@ MAIN = [
         reasoning_content="Let me look at the tree first.",
         tool_calls=[{"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": '{"command":"ls"}'}}],
     ),
-    # A tool's output is a text block of a `tool` turn.
+    # A tool's output is a tool_result of a `tool` turn, with the id and name of the call it answers.
     msg(role="tool", tool_call_id="call_1", name="bash", content="README.md\nsrc"),
     # Blank in Unicode White_Space only: no block, so no turn, and `seq` does not advance.
     msg(role="assistant", content="\u3000\n", reasoning_content=" "),
@@ -52,8 +52,28 @@ MAIN = [
     msg(content="no role"),
 ]
 
+# A tool's output takes the name of the call it answers, else the message's own `name`.
+TOOLS = [
+    msg(
+        role="assistant",
+        content="",
+        tool_calls=[
+            {"id": "call_a", "type": "function", "function": {"name": "read", "arguments": '{"path":"a"}'}},
+            {"id": "call_b", "type": "function", "function": {"arguments": "{}"}},
+        ],
+    ),
+    # The call's name wins over a placeholder from the exporter.
+    msg(role="tool", tool_call_id="call_a", name="unknown_tool", content="contents of a"),
+    # A call with no name, and an id no call has: the message's own name stays.
+    msg(role="tool", tool_call_id="call_b", name="grep", content="the call has no name"),
+    msg(role="tool", tool_call_id="call_z", name="find", content="no call has this id"),
+    # An id that is not a string is left out, as a missing one is.
+    msg(role="tool", tool_call_id=7, content="an id that is not a string"),
+]
+
 ROWS = [
     ("pi", "s-main", MAIN, json.dumps({"cwd": "/home/me/project", "model": "m"}), "2026-04-13T09:29:18.815Z"),
+    ("pi", "s-tools", TOOLS, None, "2026-04-18T10:00:00Z"),
     ("codex", "s-nocwd", [msg(role="user", content="hi")], None, "2026-04-14T10:00:00Z"),
     ("pi", None, [msg(role="user", content="no session id")], None, "2026-04-15T10:00:00Z"),
     ("pi", "s-nomessages", None, None, "2026-04-15T10:00:00Z"),
