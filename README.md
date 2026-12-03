@@ -153,13 +153,18 @@ digest is `sha256` and its manifest declares `version`. Fields funes does not kn
 
 ### The badge
 
-`badge.svg`, at the bucket's root, shows each integration the catalog lists: its label, its id and
-its newest release. The bucket's README shows it, and any page can embed it:
+The badge shows each integration the catalog lists: its label, its id and its newest release. It
+sits at the bucket's root in a light and a dark version, `badge-light.svg` and `badge-dark.svg`.
+The bucket's README shows the dark one. On GitHub, a `<picture>` shows the one that matches the
+reader's theme:
 
-```markdown
-![funes integrations](https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge.svg)
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
+  <img alt="funes integrations" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+</picture>
 ```
 
-`.github/bucket/badge.py` draws it from the catalog, with the labels from the manifests, and
+`.github/bucket/badge.py` draws both from the catalog, with the labels from the manifests, and
 `.github/bucket/README.md` is the bucket's README. `sh .github/bucket/test/run.sh` checks the
 drawing against a fixture.

@@ -117,6 +117,7 @@ jobs:
         run: |
           HF="$RUNNER_TEMP/hfvenv/bin/hf"
           ROOT="hf://buckets/huggingface/funes-integrations"
-          python3 .github/bucket/badge.py catalog.json . > badge.svg
-          "$HF" buckets cp badge.svg "$ROOT/badge.svg"
+          python3 .github/bucket/badge.py catalog.json . .
+          "$HF" buckets cp badge-light.svg "$ROOT/badge-light.svg"
+          "$HF" buckets cp badge-dark.svg "$ROOT/badge-dark.svg"
           "$HF" buckets cp .github/bucket/README.md "$ROOT/README.md"
