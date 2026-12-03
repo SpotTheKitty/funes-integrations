@@ -155,8 +155,8 @@ digest is `sha256` and its manifest declares `version`. Fields funes does not kn
 
 The badge shows each integration the catalog lists: its label, its id and its newest release. It
 sits at the bucket's root in a light and a dark version, `badge-light.svg` and `badge-dark.svg`.
-The bucket's README shows the dark one. On GitHub, a `<picture>` shows the one that matches the
-reader's theme:
+The bucket's README shows the one that matches the Hub's theme. On GitHub, a `<picture>` shows the
+one that matches the reader's theme:
 
 ```html
 <picture>

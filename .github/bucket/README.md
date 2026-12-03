@@ -3,7 +3,8 @@
 The agent integrations Hugging Face maintains for [funes](https://github.com/huggingface/funes),
 and the catalog `funes add <id>` installs them from.
 
-![The maintained integrations, with the id and newest release of each](https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg)
+<img class="block dark:hidden" alt="The maintained integrations, with the id and newest release of each" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+<img class="hidden dark:block" alt="The maintained integrations, with the id and newest release of each" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
 
 To add one to your agent, [install funes](https://github.com/huggingface/funes#get-funes), then run
 `funes add` with its id.
