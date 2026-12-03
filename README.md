@@ -119,9 +119,10 @@ bucket's `catalog.json`. Versions are the integration's own — `version` in its
    with the id and version.
 
 The workflow checks the manifest against the tag, runs the bundle's tests, packs and publishes the
-archive, and adds the release to the catalog. It needs `HF_FUNES_INTEGRATIONS_RELEASE_TOKEN`: a token
-that can write that bucket, and nothing else. Releases run one at a time, since the catalog is
-read, amended and written back.
+archive, and adds the release to the catalog. Then it redraws [the badge](#the-badge) and publishes
+it with the bucket's README. It needs `HF_FUNES_INTEGRATIONS_RELEASE_TOKEN`: a token that can write
+that bucket, and nothing else. Releases run one at a time, since the catalog is read, amended and
+written back.
 
 ### The catalog
 
@@ -149,3 +150,21 @@ read, amended and written back.
 For the id it was asked for, funes takes the newest release whose `contract_version` is the one it
 speaks, fetches the archive at `url` with the `SHA256SUMS` beside it, and refuses it unless its
 digest is `sha256` and its manifest declares `version`. Fields funes does not know are ignored.
+
+### The badge
+
+The badge shows each integration the catalog lists: its label, its id and its newest release. It
+sits at the bucket's root in a light and a dark version, `badge-light.svg` and `badge-dark.svg`.
+The bucket's README shows the dark one. On GitHub, a `<picture>` shows the one that matches the
+reader's theme:
+
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
+  <img alt="funes integrations" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+</picture>
+```
+
+`.github/bucket/badge.py` draws both from the catalog, with the labels from the manifests, and
+`.github/bucket/README.md` is the bucket's README. `sh .github/bucket/test/run.sh` checks the
+drawing against a fixture.
