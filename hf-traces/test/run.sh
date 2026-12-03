@@ -4,8 +4,8 @@
 #
 # `expected/` matches funes's own parquet reader, the one `funes index <org>/<repo>` ran: indexed
 # from the parquet or from these files, every session reads back the same in `funes get`. The
-# exception is the time of `s-bare` and `s-offset`, which that reader kept as the row held it and a
-# turns file cannot carry.
+# exceptions are a tool's output, a tool_result block where that reader wrote text, and the time of
+# `s-bare` and `s-offset`, which that reader kept as the row held it and a turns file cannot carry.
 #
 #   sh hf-traces/test/run.sh
 #

@@ -9,17 +9,23 @@ session, whose `messages` column lists OpenAI-style chat messages as JSON string
 (`{role, content, reasoning_content?, tool_calls?}`). One session becomes one
 `<session id>.funes.jsonl` in the output directory.
 
-The mapping is the one funes's own parquet reader applied when `funes index <org>/<repo>` read these
-datasets, so a dataset converted here keeps the turn ids a memory already holds for it, and
-re-importing it adds nothing:
+A session gets the turns funes's own parquet reader made when `funes index <org>/<repo>` read these
+datasets, with the same ids:
   - A message gives thinking (`reasoning_content`), then text (`content`), then one tool_use per
-    `tool_calls` entry. A `tool` message's output is its `content`, a text block.
+    `tool_calls` entry, which carries the call's `id`.
+  - A `tool` message's `content` is the tool's output, a tool_result block where that reader wrote
+    text. It carries the message's `tool_call_id`, and the name of the call with that id, else the
+    message's own `name`.
   - A message with no block is dropped, and `seq` counts only the messages kept.
   - `turn_uuid` is `<session id>-<seq>`, and `parent_uuid` the turn before it.
   - Every turn carries the session's `sent_at`, and `harness` and `metadata.cwd` come from its row.
     A turns file requires a UTC time with a `Z` and a harness id, which that reader did not check.
     So a `+00:00` offset is written `Z`, a row with no `sent_at` takes the epoch, and a row with no
     harness takes `hf-traces`. Neither field is part of a turn's id.
+
+A chunk's id does not depend on its block's type, and funes keeps a block it already holds as it
+was first stored. So re-importing a dataset a memory already holds adds nothing, and its tool output
+stays text there.
 
     uv run convert.py <parquet file or directory> <out-dir>
     python3 convert.py <parquet file or directory> <out-dir>    # with pyarrow installed
@@ -59,17 +65,35 @@ def string(value):
     return value if isinstance(value, str) else None
 
 
+def tool_block(block_type, text, name, call_id):
+    """A tool_use or tool_result block, with the tool's name and the call's id when each is a
+    string."""
+    block = {"block_type": block_type, "text": text}
+    if isinstance(name, str):
+        block["tool_name"] = name
+    if isinstance(call_id, str):
+        block["tool_use_id"] = call_id
+    return block
+
+
 def blocks_of(message):
-    """A message's blocks: thinking, then text, then one tool_use per `tool_calls` entry. A blank
-    text field gives nothing."""
+    """A message's blocks: thinking, then text, then one tool_use per `tool_calls` entry. A `tool`
+    message's text is the tool's output, a tool_result with the message's `name` and
+    `tool_call_id`. A blank text field gives nothing."""
     blocks = []
-    for field, block_type in (("reasoning_content", "thinking"), ("content", "text")):
-        text = string(message.get(field))
-        if text is not None and not is_blank(text):
-            blocks.append({"block_type": block_type, "text": text})
+    thinking = string(message.get("reasoning_content"))
+    if thinking is not None and not is_blank(thinking):
+        blocks.append({"block_type": "thinking", "text": thinking})
+    text = string(message.get("content"))
+    if text is not None and not is_blank(text):
+        if message.get("role") == "tool":
+            blocks.append(tool_block("tool_result", text, message.get("name"), message.get("tool_call_id")))
+        else:
+            blocks.append({"block_type": "text", "text": text})
     calls = message.get("tool_calls")
     for call in calls if isinstance(calls, list) else []:
-        func = call.get("function") if isinstance(call, dict) else None
+        call = call if isinstance(call, dict) else {}
+        func = call.get("function")
         func = func if isinstance(func, dict) else {}
         # `arguments` is usually a JSON string already, kept verbatim. Any other value is
         # re-serialized compactly, and a missing one is an empty object.
@@ -79,12 +103,23 @@ def blocks_of(message):
             text = func["arguments"]
         else:
             text = compact(func["arguments"])
-        block = {"block_type": "tool_use", "text": text}
-        name = string(func.get("name"))
-        if name is not None:
-            block["tool_name"] = name
-        blocks.append(block)
+        blocks.append(tool_block("tool_use", text, func.get("name"), call.get("id")))
     return blocks
+
+
+def name_results(blocks, names):
+    """Name each tool_result in `blocks` after the call it answers, and add the calls in `blocks` to
+    `names`, the session's call ids so far with their tools' names. The call's name wins over the
+    `tool` message's own: some exporters fill `name` with a placeholder such as `unknown_tool`."""
+    for block in blocks:
+        call_id = block.get("tool_use_id")
+        if call_id is None:
+            continue
+        if block["block_type"] == "tool_use":
+            if "tool_name" in block:
+                names[call_id] = block["tool_name"]
+        elif call_id in names:
+            block["tool_name"] = names[call_id]
 
 
 def strict_json(text):
@@ -147,12 +182,14 @@ def turns_of(row):
     cwd = cwd_of(row.get("metadata"))
     turns = []
     parent = None
+    names = {}
     for message in messages_of(row["messages"]):
         if not isinstance(message, dict):
             continue
         blocks = blocks_of(message)
         if not blocks:
             continue
+        name_results(blocks, names)
         turn_uuid = f"{session_id}-{len(turns)}"
         turn = {"format": FORMAT, "session_id": session_id}
         if cwd is not None:
