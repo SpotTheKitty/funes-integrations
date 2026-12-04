@@ -79,6 +79,14 @@ fire() {
     sh "$scripts/funes-index.sh" --worker "$tmp/payload" "${1:-}"
     [ ! -e "$tmp/payload" ] || fail "the worker left the payload's file"
 }
+# A sub-agent's stop, as Claude Code fires it: the payload names the session's transcript `$1` and
+# the sub-agent's `$2`.
+stop_subagent() {
+    printf '{"hook_event_name":"SubagentStop","transcript_path":"%s","agent_transcript_path":"%s"}' \
+        "$tree/$1" "$tree/$2" >"$tmp/payload"
+    sh "$scripts/funes-index.sh" --worker "$tmp/payload"
+    [ ! -e "$tmp/payload" ] || fail "the worker left the payload's file"
+}
 # Filesystems stamp to the second at worst, and `find -newer` compares stamps.
 tick() { sleep 2; }
 # A worker in the background, its payload naming the transcript `$1`.
@@ -198,6 +206,31 @@ tick
 fire
 jq -r '.blocks[].text' "$spool/f.funes.jsonl" | grep -qx late ||
     fail "a turn written while the hook converted its transcript was never converted"
+
+# A session whose sub-agents stop one after the other, each result landing in the session's
+# transcript: a sub-agent's stop converts the sub-agent's transcript alone. The session's Stop
+# converts the session's transcript once, and its sweep takes another session written meanwhile
+# and what Claude Code wrote to a sub-agent's transcript after its stop.
+tick
+transcript s.jsonl
+transcript t.jsonl
+mkdir -p "$tree/s/subagents"
+transcript s/subagents/agent-1.jsonl
+transcript s/subagents/agent-2.jsonl
+agent_log="$scripts/funes-sync.log"
+: >"$agent_log"
+stop_subagent s.jsonl s/subagents/agent-1.jsonl
+printf '%s\n' '{"type":"user","uuid":"r1","timestamp":"2026-06-12T22:00:00.000Z","message":{"role":"user","content":"result"}}' >>"$tree/s.jsonl"
+stop_subagent s.jsonl s/subagents/agent-2.jsonl
+printf '%s\n' '{"type":"user","uuid":"late","timestamp":"2026-06-12T22:00:01.000Z","message":{"role":"user","content":"late"}}' >>"$tree/s/subagents/agent-2.jsonl"
+converted=$(sed -n 's/.* convert: //p' "$agent_log" | paste -s -d ' ' -)
+[ "$converted" = "agent-1 agent-2" ] || fail "the sub-agents' stops converted: $converted"
+fire "" s.jsonl
+[ "$(grep -c ' convert: s$' "$agent_log")" = 1 ] ||
+    fail "the session's transcript was converted $(grep -c ' convert: s$' "$agent_log") times"
+[ -f "$spool/t.funes.jsonl" ] || fail "the session's Stop did not sweep another session"
+jq -r '.blocks[].text' "$spool/agent-2.funes.jsonl" | grep -qx late ||
+    fail "a turn written to a sub-agent's transcript after its stop was never converted"
 
 # Two runs side by side: the first holds its sweep, a session is written, and the second stamps its
 # mark before the first publishes. The session is newer than the first run's mark, so the second

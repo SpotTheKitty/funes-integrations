@@ -77,6 +77,16 @@ function Get-ClaudeNamed([string]$payload) {
     return $named
 }
 
+# Whether the payload is a sub-agent's stop.
+function Test-ClaudeSubagentStop([string]$payload) {
+    try {
+        $hookEvent = ConvertFrom-FunesJson (Read-FunesText $payload)
+        return ($hookEvent -is $script:FunesDict) -and ($hookEvent['hook_event_name'] -ceq 'SubagentStop')
+    } catch {
+        return $false
+    }
+}
+
 # Convert one transcript into the spool, under its file stem:
 #   <projects>\<dir>\<session id>.jsonl                       ->  <spool>\<session id>.funes.jsonl
 #   <projects>\<dir>\<session id>\subagents\agent-<id>.jsonl  ->  <spool>\agent-<id>.funes.jsonl
@@ -200,6 +210,11 @@ function Invoke-FunesBoundary {
 
 # The worker: convert the transcript the payload names and the stale ones, then index and push, as a
 # turn or, with `--publish`, as a boundary. It takes the payload's file with it.
+#
+# A sub-agent's stop converts the sub-agent's transcript alone. Its session's transcript changes
+# while the sub-agents run, so a sweep at each of their stops would convert it whole each time. The
+# session's own Stop converts it, and its sweep takes the rest: other sessions, and the turns Claude
+# Code writes to a sub-agent's transcript after its stop.
 function Invoke-FunesWorker([string]$payload, [string]$mode) {
     $stamp = "$FunesMark.$PID"
     try {
@@ -216,10 +231,14 @@ function Invoke-FunesWorker([string]$payload, [string]$mode) {
         }
         $named = Get-ClaudeNamed $payload
         Set-FunesHubOrigin (Get-ClaudeVersion $named)
-        New-FunesStamp $stamp
-        if (-not (Convert-ClaudeOne $named)) { Remove-FunesFile $stamp }
-        Convert-ClaudeStale $named $stamp
-        if ([IO.File]::Exists($stamp)) { Move-FunesFile $stamp $FunesMark }
+        if (Test-ClaudeSubagentStop $payload) {
+            [void](Convert-ClaudeOne $named)
+        } else {
+            New-FunesStamp $stamp
+            if (-not (Convert-ClaudeOne $named)) { Remove-FunesFile $stamp }
+            Convert-ClaudeStale $named $stamp
+            if ([IO.File]::Exists($stamp)) { Move-FunesFile $stamp $FunesMark }
+        }
         if ($mode -ceq '--publish') { Invoke-FunesBoundary } else { Invoke-FunesTurn }
     } catch {
         Write-FunesLog "index ABORT: $($_.Exception.Message)"

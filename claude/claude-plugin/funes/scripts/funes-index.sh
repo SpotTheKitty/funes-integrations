@@ -47,6 +47,9 @@ named_transcript() {
     printf '%s\n' "${agent_src:-$session_src}"
 }
 
+# Whether the payload `$2` is a sub-agent's stop.
+subagent_stop() { [ "$("$1" -r '.hook_event_name // empty' "$2" 2>/dev/null)" = SubagentStop ]; }
+
 # Convert one transcript into the spool, under its file stem:
 #   <projects>/<dir>/<session id>.jsonl                       ->  <spool>/<session id>.funes.jsonl
 #   <projects>/<dir>/<session id>/subagents/agent-<id>.jsonl  ->  <spool>/agent-<id>.funes.jsonl
@@ -158,6 +161,11 @@ boundary() {
 
 # The worker: convert the transcript the payload `$1` names and the stale ones, then index and push,
 # as a turn or, with `--publish` as `$2`, as a boundary. It takes the payload's file with it.
+#
+# A sub-agent's stop converts the sub-agent's transcript alone. Its session's transcript changes
+# while the sub-agents run, so a sweep at each of their stops would convert it whole each time. The
+# session's own Stop converts it, and its sweep takes the rest: other sessions, and the turns Claude
+# Code writes to a sub-agent's transcript after its stop.
 worker() {
     payload=$1
     mode=${2:-}
@@ -179,10 +187,14 @@ worker() {
     fi
     named=$(named_transcript "$jq" "$payload")
     tag_hub_requests "$(agent_version "$jq" "$named")"
-    : >"$stamp"
-    convert_one "$jq" "$named" || rm -f "$stamp"
-    convert_stale "$jq" "$named" "$stamp"
-    [ ! -e "$stamp" ] || mv -f "$stamp" "$MARK"
+    if subagent_stop "$jq" "$payload"; then
+        convert_one "$jq" "$named"
+    else
+        : >"$stamp"
+        convert_one "$jq" "$named" || rm -f "$stamp"
+        convert_stale "$jq" "$named" "$stamp"
+        [ ! -e "$stamp" ] || mv -f "$stamp" "$MARK"
+    fi
     if [ "$mode" = --publish ]; then boundary; else turn; fi
 }
 

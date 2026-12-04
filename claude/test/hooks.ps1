@@ -101,6 +101,18 @@ function Convert-ClaudeTranscript([string]$src, [string]$out, [string]$rows) {
         [void](Invoke-FunesTestScript $script $arguments)
         if (Test-File $payload) { Fail "the worker left the payload's file" }
     }
+    # A sub-agent's stop, as Claude Code fires it: the payload names the session's transcript and
+    # the sub-agent's.
+    function Invoke-SubagentStop([string]$session, [string]$agent) {
+        $payload = Join-Path $tmp 'payload'
+        $hookEvent = $script:FunesJson.DeserializeObject('{}')
+        $hookEvent['hook_event_name'] = 'SubagentStop'
+        $hookEvent['transcript_path'] = [string](Join-Path $tree $session)
+        $hookEvent['agent_transcript_path'] = [string](Join-Path $tree $agent)
+        Write-Text $payload ($script:FunesJson.Serialize($hookEvent))
+        [void](Invoke-FunesTestScript $script @('--worker', $payload))
+        if (Test-File $payload) { Fail "the worker left the payload's file" }
+    }
     # The filesystem stamps to the 100 ns, and the sweep compares stamps: a second is plenty.
     function Wait-Tick { Start-Sleep -Seconds 1 }
     # A worker in the background, its payload naming the transcript `$name`.
@@ -226,6 +238,29 @@ function Convert-ClaudeTranscript([string]$src, [string]$out, [string]$rows) {
     Wait-Tick
     Invoke-Fire
     if (-not (Read-Text "$spool\f.funes.jsonl").Contains('"text":"late"')) { Fail 'a turn written while the hook converted its transcript was never converted' }
+
+    # A session whose sub-agents stop one after the other, each result landing in the session's
+    # transcript: a sub-agent's stop converts the sub-agent's transcript alone. The session's Stop
+    # converts the session's transcript once, and its sweep takes another session written meanwhile
+    # and what Claude Code wrote to a sub-agent's transcript after its stop.
+    Wait-Tick
+    New-Transcript 's.jsonl'
+    New-Transcript 't.jsonl'
+    [void][IO.Directory]::CreateDirectory((Join-Path $tree 's\subagents'))
+    New-Transcript 's\subagents\agent-1.jsonl'
+    New-Transcript 's\subagents\agent-2.jsonl'
+    Write-Text $agentLog ''
+    Invoke-SubagentStop 's.jsonl' 's\subagents\agent-1.jsonl'
+    [IO.File]::AppendAllText((Join-Path $tree 's.jsonl'), "{`"type`":`"user`",`"uuid`":`"r1`",`"timestamp`":`"2026-06-12T22:00:00.000Z`",`"message`":{`"role`":`"user`",`"content`":`"result`"}}`n")
+    Invoke-SubagentStop 's.jsonl' 's\subagents\agent-2.jsonl'
+    [IO.File]::AppendAllText((Join-Path $tree 's\subagents\agent-2.jsonl'), "{`"type`":`"user`",`"uuid`":`"late`",`"timestamp`":`"2026-06-12T22:00:01.000Z`",`"message`":{`"role`":`"user`",`"content`":`"late`"}}`n")
+    $converted = @([IO.File]::ReadAllLines($agentLog) | Where-Object { $_.Contains(' convert: ') } | ForEach-Object { $_.Substring($_.IndexOf(' convert: ') + 10) }) -join ' '
+    if ($converted -cne 'agent-1 agent-2') { Fail "the sub-agents' stops converted: $converted" }
+    Invoke-Fire '' 's.jsonl'
+    $session = @([IO.File]::ReadAllLines($agentLog) | Where-Object { $_.EndsWith(' convert: s') }).Count
+    if ($session -ne 1) { Fail "the session's transcript was converted $session times" }
+    if (-not (Test-File "$spool\t.funes.jsonl")) { Fail "the session's Stop did not sweep another session" }
+    if (-not (Read-Text "$spool\agent-2.funes.jsonl").Contains('"text":"late"')) { Fail "a turn written to a sub-agent's transcript after its stop was never converted" }
 
     # Two runs side by side: the first holds its sweep, a session is written, and the second stamps
     # its mark before the first publishes. The session is newer than the first run's mark, so the
